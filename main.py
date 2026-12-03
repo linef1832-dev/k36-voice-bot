@@ -586,6 +586,25 @@ def _clean_for_tts(t: str) -> str:
     return t.strip()
 
 
+async def _gtts_save(text, mp3):
+    """เสียงสำรองจาก Google — ใช้เมื่อ edge-tts ใช้ไม่ได้
+    เสียงคนละแบบกับปกติ แต่ยังเป็นภาษาไทยและฟังรู้เรื่อง"""
+    try:
+        from gtts import gTTS
+    except Exception:
+        return False
+    def _work():
+        gTTS(text=text, lang="th").save(mp3)
+    try:
+        await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(None, _work), timeout=30)
+    except Exception:
+        return False
+    return os.path.exists(mp3) and os.path.getsize(mp3) > 0
+
+
+_TTS_GATE = asyncio.Semaphore(2)   # ขอเสียงพร้อมกันได้ไม่เกิน 2 สาย
+
+
 def _make_communicate(text, voice, rate):
     """สร้างตัวขอเสียง — เปิดระบบลองใหม่ในตัวของ edge-tts ด้วย ถ้าเวอร์ชันรองรับ
     (edge-tts 7.4.1 ขึ้นไป จับกรณีสายหลุดก่อนได้เสียง แล้วลองใหม่ให้เอง)"""
@@ -629,8 +648,9 @@ async def _tts_cached(text, voice, rate, unit):
             # เติมจุดท้ายประโยคตั้งแต่รอบที่ 2 เป็นต้นไป ช่วยให้ผ่านได้
             say = text if attempt == 0 else (text.rstrip(" .।") + " ." * (1 + attempt // 2))
             try:
-                comm = _make_communicate(say, voice, rate)
-                await asyncio.wait_for(comm.save(mp3), timeout=30)
+                async with _TTS_GATE:
+                    comm = _make_communicate(say, voice, rate)
+                    await asyncio.wait_for(comm.save(mp3), timeout=30)
                 if os.path.exists(mp3) and os.path.getsize(mp3) > 0:
                     last_err = None
                     break
@@ -640,6 +660,13 @@ async def _tts_cached(text, voice, rate, unit):
             if attempt < 4:
                 await asyncio.sleep(1.2 * (attempt + 1) + random.uniform(0, 0.6))
         if last_err is not None:
+            # 🔁 เสียงสำรอง — edge-tts ล่ม/โดนตัดสาย ก็ยังพูดได้ ดีกว่าเงียบ
+            if await _gtts_save(text, mp3):
+                print(f"🔁 [{unit.display_name()}] edge-tts ใช้ไม่ได้ — เปลี่ยนไปใช้เสียงสำรอง (Google)", flush=True)
+                path = await _mp3_to_opus(mp3) or mp3
+                _tts_cache[key] = (path, time.time())
+                return path
+
             msg = str(last_err)
             if "403" in msg:
                 print(f"❌ [{unit.display_name()}] สร้างเสียงไม่ได้: Microsoft ปฏิเสธ (403) — "
