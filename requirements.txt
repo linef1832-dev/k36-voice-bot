@@ -7,5 +7,7 @@ davey>=0.1.7,<0.2
 PyNaCl>=1.5.0,<1.6
 # 7.4.1 ขึ้นไป: จับกรณีสายหลุดก่อนได้เสียง (เคยโผล่เป็น NoAudioReceived) แล้วลองใหม่ให้เอง
 edge-tts>=7.4.1
+# เสียงสำรอง ใช้ตอน edge-tts โดน Microsoft ตัดสาย
+gTTS>=2.5.4
 requests
 imageio-ffmpeg
