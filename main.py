@@ -586,6 +586,15 @@ def _clean_for_tts(t: str) -> str:
     return t.strip()
 
 
+def _make_communicate(text, voice, rate):
+    """สร้างตัวขอเสียง — เปิดระบบลองใหม่ในตัวของ edge-tts ด้วย ถ้าเวอร์ชันรองรับ
+    (edge-tts 7.4.1 ขึ้นไป จับกรณีสายหลุดก่อนได้เสียง แล้วลองใหม่ให้เอง)"""
+    try:
+        return edge_tts.Communicate(text, voice, rate=rate, max_retries=3, retry_delay=1.0)
+    except TypeError:
+        return edge_tts.Communicate(text, voice, rate=rate)
+
+
 async def _tts_cached(text, voice, rate, unit):
     """ประกาศเดียวกันถูกส่งไปหลายห้องพร้อมกัน — สร้างเสียงครั้งเดียวแล้วใช้ร่วมกัน
     (เดิมบอท 7 ตัวต่อสายไป edge-tts พร้อมกัน 8 ครั้ง ทำให้รอนานและเสี่ยงโดนจำกัดอัตรา)"""
@@ -615,9 +624,13 @@ async def _tts_cached(text, voice, rate, unit):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
             mp3 = f.name
         last_err = None
-        for attempt in range(5):          # บริการของ Microsoft เด้งเป็นช่วงๆ (403 / NoAudioReceived) — ลองใหม่หลายรอบ
+        for attempt in range(5):          # บริการของ Microsoft เด้งเป็นช่วงๆ — ลองใหม่หลายรอบ
+            # บางรอบ Microsoft ส่งเสียงเปล่ากลับมาถ้าข้อความสั้น/ลงท้ายห้วนๆ
+            # เติมจุดท้ายประโยคตั้งแต่รอบที่ 2 เป็นต้นไป ช่วยให้ผ่านได้
+            say = text if attempt == 0 else (text.rstrip(" .।") + " ." * (1 + attempt // 2))
             try:
-                await asyncio.wait_for(edge_tts.Communicate(text, voice, rate=rate).save(mp3), timeout=25)
+                comm = _make_communicate(say, voice, rate)
+                await asyncio.wait_for(comm.save(mp3), timeout=30)
                 if os.path.exists(mp3) and os.path.getsize(mp3) > 0:
                     last_err = None
                     break
@@ -630,7 +643,7 @@ async def _tts_cached(text, voice, rate, unit):
             msg = str(last_err)
             if "403" in msg:
                 print(f"❌ [{unit.display_name()}] สร้างเสียงไม่ได้: Microsoft ปฏิเสธ (403) — "
-                      f"ต้องอัปเกรด edge-tts เป็น 7.3.1 ขึ้นไป แล้ว redeploy", flush=True)
+                      f"ต้องอัปเกรด edge-tts แล้ว redeploy", flush=True)
             else:
                 print(f"❌ [{unit.display_name()}] สร้างเสียงไม่ได้: {type(last_err).__name__}: {msg[:120]} "
                       f"(ข้อความยาว {len(text)} ตัวอักษร)", flush=True)
@@ -886,10 +899,7 @@ async def telegram_watchdog():
         if not await tg_client.is_user_authorized():
             print("❌ ต่อ Telegram ใหม่แล้วแต่ session หมดอายุ — ต้องสร้าง TG_SESSION ใหม่", flush=True)
         else:
-            try:
-                await tg_client.catch_up()
-            except Exception:
-                pass
+            # ไม่เรียก catch_up — มันจะไล่ส่งข้อความเก่ากลับมาทั้งกอง (เห็นเป็น [ข้ามข้อความเก่า] เต็ม log)
             _last_tg_update = time.time()
             print("✅ ต่อ Telegram ใหม่เรียบร้อย", flush=True)
     except Exception as e:
